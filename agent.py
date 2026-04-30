@@ -1,45 +1,65 @@
+"""
+agent.py
+--------
+Uses Groq (free LLM) to generate a structured multi-scene ad script.
+Each scene includes a cinematic Luma AI video prompt + TTS narration.
+"""
+
 import json
 import re
-from groq import Groq
+
+try:
+    from groq import Groq
+except ImportError:
+    Groq = None
 
 LANG_VOICES = {
-    'urdu':   [('ur-PK-UzmaNeural', 'Female'), ('ur-PK-AsadNeural', 'Male')],
-    'english':[('en-US-AriaNeural', 'Female'), ('en-US-GuyNeural', 'Male'),
-               ('en-GB-SoniaNeural', 'Female'), ('en-AU-NatashaNeural', 'Female')],
-    'arabic': [('ar-SA-ZariyahNeural', 'Female'), ('ar-SA-HamedNeural', 'Male')],
-    'hindi':  [('hi-IN-SwaraNeural', 'Female'), ('hi-IN-MadhurNeural', 'Male')],
-    'auto':   [('en-US-AriaNeural', 'Female'), ('en-US-GuyNeural', 'Male')],
+    "english": ["en-US-AriaNeural", "en-US-GuyNeural", "en-GB-SoniaNeural", "en-AU-NatashaNeural"],
+    "urdu":    ["ur-PK-UzmaNeural", "ur-PK-AsadNeural"],
+    "arabic":  ["ar-SA-ZariyahNeural", "ar-SA-HamedNeural"],
+    "hindi":   ["hi-IN-SwaraNeural", "hi-IN-MadhurNeural"],
+    "french":  ["fr-FR-DeniseNeural", "fr-FR-HenriNeural"],
+    "spanish": ["es-ES-ElviraNeural", "es-ES-AlvaroNeural"],
 }
 
 
 class AdAgent:
-    def __init__(self, groq_api_key: str, model: str = 'llama-3.3-70b-versatile'):
-        self.key   = groq_api_key
-        self.model = model
-        self.client = Groq(api_key=groq_api_key) if groq_api_key else None
+    def __init__(self, groq_api_key: str = "", model: str = "llama-3.3-70b-versatile", **kwargs):
+        self.model  = model
+        self.client = None
+        if groq_api_key and Groq:
+            try:
+                self.client = Groq(api_key=groq_api_key.strip())
+            except Exception as e:
+                print(f"[AdAgent] Groq init error: {e}")
 
-    # ─────────────────────────────────────────
-    def generate_script(self, prompt: str, language: str = 'english',
-                        duration: int = 60) -> dict:
+    def generate_script(
+        self,
+        prompt:   str = "",
+        language: str = "english",
+        duration: int = 60,
+        **kwargs,
+    ) -> dict:
+        duration   = max(50, int(duration))
         num_scenes = max(5, duration // 10)
-        lang_label = language.title() if language != 'auto' else 'English'
+        lang_label = language.title()
+        voices     = LANG_VOICES.get(language, LANG_VOICES["english"])
 
-        system_msg = (
-            "You are an expert advertising creative director. "
-            "Always respond with valid JSON only — no markdown, no extra text."
+        system = (
+            "You are a world-class advertising creative director and AI video prompt engineer. "
+            "Respond with valid JSON only — no markdown, no code fences, no extra text."
         )
 
-        user_msg = f"""Create a compelling {duration}-second video advertisement based on this brief:
+        user = f"""Create a {duration}-second cinematic video advertisement.
 
-"{prompt}"
+BRIEF: {prompt}
+LANGUAGE FOR NARRATION & ON-SCREEN TEXT: {lang_label}
+TOTAL SCENES: {num_scenes} (each 8-12 seconds)
 
-Language for narration and on-screen text: {lang_label}
-Generate EXACTLY {num_scenes} scenes (8-12 seconds each).
-
-Return ONLY valid JSON:
+Return ONLY this JSON (no other text):
 {{
-  "title": "Short campaign title",
-  "tagline": "Catchy one-liner",
+  "title": "Campaign title",
+  "tagline": "Catchy one-liner in {lang_label}",
   "language": "{language}",
   "total_duration": {duration},
   "color_palette": ["#hex1", "#hex2", "#hex3"],
@@ -47,113 +67,126 @@ Return ONLY valid JSON:
     {{
       "scene_number": 1,
       "duration_seconds": 10,
-      "narration": "2-3 sentence voiceover in {lang_label}. Emotionally compelling.",
-      "video_search_query": "3-5 plain English words for stock video search (no jargon — e.g. 'woman using laptop office')",
-      "on_screen_text": "Short overlay text in {lang_label} (max 6 words)",
-      "emotion": "curiosity|excitement|trust|desire|urgency|inspiration"
+      "luma_prompt": "Highly detailed Luma AI video prompt: describe camera movement, subject, lighting, mood, style. Example: 'Slow dolly shot of a steaming espresso cup on a marble table, morning golden light streaming through windows, cinematic depth of field, photorealistic'",
+      "narration": "Voiceover text in {lang_label} — 2-3 emotional sentences",
+      "on_screen_text": "Bold overlay text in {lang_label} — max 6 words",
+      "emotion": "curiosity|excitement|trust|desire|urgency|inspiration",
+      "camera_move": "dolly in|pan left|crane up|static|handheld|zoom in|orbit"
     }}
   ],
   "call_to_action": {{
-    "text": "CTA button text in {lang_label}",
-    "subtext": "Supporting info"
+    "text": "CTA in {lang_label}",
+    "subtext": "Supporting line"
   }}
 }}
 
 Rules:
-- narration must be in {lang_label}
-- on_screen_text must be in {lang_label}  
-- video_search_query must ALWAYS be plain English (for stock video API)
-- Make it emotionally resonant and build toward a strong CTA"""
+- luma_prompt: always in English, cinematic, detailed (40-80 words), specify camera motion
+- narration + on_screen_text: in {lang_label}
+- Build an emotional arc: hook → problem → solution → proof → CTA
+- Make it feel like a premium film commercial"""
 
         if self.client:
-            resp = self.client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {'role': 'system', 'content': system_msg},
-                    {'role': 'user',   'content': user_msg},
-                ],
-                temperature=0.8,
-                max_tokens=3500,
-            )
-            raw = resp.choices[0].message.content.strip()
+            try:
+                resp = self.client.chat.completions.create(
+                    model=self.model,
+                    messages=[
+                        {"role": "system", "content": system},
+                        {"role": "user",   "content": user},
+                    ],
+                    temperature=0.82,
+                    max_tokens=4096,
+                )
+                raw = resp.choices[0].message.content.strip()
+            except Exception as e:
+                print(f"[AdAgent] Groq error: {e}")
+                raw = self._demo(prompt, num_scenes, duration, language)
         else:
             raw = self._demo(prompt, num_scenes, duration, language)
 
         script = self._parse(raw)
-        # Inject voice config
-        voices = LANG_VOICES.get(language, LANG_VOICES['english'])
-        for i, scene in enumerate(script.get('scenes', [])):
-            voice_name, _ = voices[i % len(voices)]
-            scene['tts_voice'] = voice_name
+
+        # Inject TTS voices per scene
+        for i, scene in enumerate(script.get("scenes", [])):
+            scene["tts_voice"] = voices[i % len(voices)]
+
         return script
 
-    # ─────────────────────────────────────────
+    # ─────────────────────────────────────────────────────────────────────────
+
     def _parse(self, raw: str) -> dict:
-        raw = re.sub(r'```json\s*', '', raw)
-        raw = re.sub(r'```\s*',    '', raw)
+        raw = re.sub(r"```json\s*", "", raw)
+        raw = re.sub(r"```\s*",     "", raw)
         raw = raw.strip()
-        s = raw.find('{'); e = raw.rfind('}') + 1
+        s   = raw.find("{"); e = raw.rfind("}") + 1
         if s != -1 and e > s:
             raw = raw[s:e]
         try:
             return json.loads(raw)
         except Exception:
-            return json.loads(raw.replace('\n',' ').replace('\r',''))
+            try:
+                return json.loads(" ".join(raw.split()))
+            except Exception as e2:
+                raise ValueError(f"JSON parse failed: {e2}\nRaw: {raw[:400]}")
 
-    # ─────────────────────────────────────────
     def _demo(self, prompt: str, n: int, duration: int, language: str) -> str:
-        topic = prompt.split()[:3]
-        topic = ' '.join(topic) if topic else 'this product'
+        topic = " ".join(prompt.split()[:4]) or "this product"
+        is_urdu = language == "urdu"
 
-        if language == 'urdu':
-            narrations = [
-                f"کیا آپ {topic} کے بارے میں جاننا چاہتے ہیں؟",
-                "ہم آپ کی زندگی کو بہتر بنانے کے لیے یہاں ہیں۔",
-                "بہترین معیار، بہترین خدمت — صرف آپ کے لیے۔",
-                "لاکھوں لوگوں کا اعتماد ہمارے ساتھ ہے۔",
-                "آج ہی شامل ہوں اور فرق محسوس کریں۔",
-            ]
-            on_screen = ["تصور کریں", "مسئلہ", "حل", "اعتماد", "ابھی شامل ہوں"]
-        else:
-            narrations = [
-                f"Imagine everything you need — with {topic}.",
-                "The struggle ends here. A better way starts now.",
-                f"Introducing {topic}: built for excellence.",
-                "Real people. Real results. Real transformation.",
-                f"Join us. Experience the {topic} difference today.",
-            ]
-            on_screen = ["Imagine More", "The Problem", "The Solution", "Proven Results", "Join Now"]
-
-        queries = [
-            "person smiling success morning",
-            "person frustrated looking screen",
-            "product on clean surface studio",
-            "happy diverse people team work",
-            "celebrate success achievement people",
+        luma_prompts = [
+            "Aerial drone shot rising over a misty mountain valley at golden hour, cinematic wide angle, breathtaking scale, photorealistic",
+            "Close-up macro shot of hands holding a glowing product, soft bokeh background, warm studio lighting, elegant commercial style",
+            "Slow motion dolly shot through a modern sleek environment, people smiling, natural light, cinematic color grading",
+            "Overhead flat lay of premium product on textured surface, rotating camera movement, dramatic side lighting, 4K commercial",
+            "Crane shot revealing a city skyline at dusk, inspirational mood, golden light flares, epic cinematic feel",
+            "Handheld intimate shot of satisfied customer, genuine emotion, soft natural daylight, documentary style warmth",
+            "Final product logo reveal on clean white background, light rays, elegant motion, premium brand commercial",
         ]
-
-        scenes = [
-            {
-                "scene_number":      i + 1,
-                "duration_seconds":  10,
-                "narration":         narrations[i % len(narrations)],
-                "video_search_query": queries[i % len(queries)],
-                "on_screen_text":    on_screen[i % len(on_screen)],
-                "emotion":           ["curiosity","trust","excitement","desire","urgency"][i % 5],
-                "tts_voice":         LANG_VOICES.get(language, LANG_VOICES['english'])[i % 2][0],
-            }
-            for i in range(n)
+        narrations_en = [
+            f"What if everything you needed was finally within reach?",
+            f"Every day, millions face the same challenge. Today that changes.",
+            f"Introducing {topic} — engineered for those who demand the best.",
+            f"Precision. Performance. Perfection. Built for you.",
+            f"Real people. Real results. Real transformation.",
+            f"Join a growing community of people who chose better.",
+            f"The future is here. Don't wait — experience {topic} today.",
         ]
+        narrations_ur = [
+            f"کیا آپ کی زندگی میں کچھ بہتر ہو سکتا ہے؟",
+            f"ہر روز لاکھوں لوگ ایک ہی مسئلے کا سامنا کرتے ہیں — آج یہ بدلتا ہے۔",
+            f"{topic} — وہ جو بہترین چاہتے ہیں انکے لیے بنایا گیا۔",
+            f"بہترین معیار، بہترین کارکردگی، صرف آپ کے لیے۔",
+            f"حقیقی لوگ، حقیقی نتائج، حقیقی تبدیلی۔",
+            f"ہزاروں لوگ پہلے سے فرق محسوس کر رہے ہیں۔",
+            f"آج ہی شامل ہوں — {topic} آزمائیں۔",
+        ]
+        narrations = narrations_ur if is_urdu else narrations_en
+        overlays_en = ["Imagine More","The Challenge","The Solution","Pure Excellence","Proven Results","Join Thousands","Start Today"]
+        overlays_ur = ["تصور کریں","مسئلہ","حل","بہترین معیار","ثابت شدہ نتائج","شامل ہوں","آج شروع کریں"]
+        overlays    = overlays_ur if is_urdu else overlays_en
+
+        scenes = []
+        for i in range(n):
+            j = i % len(narrations)
+            scenes.append({
+                "scene_number":     i + 1,
+                "duration_seconds": 10,
+                "luma_prompt":      luma_prompts[j % len(luma_prompts)],
+                "narration":        narrations[j],
+                "on_screen_text":   overlays[j % len(overlays)],
+                "emotion":          ["curiosity","trust","excitement","desire","urgency","inspiration","excitement"][j % 7],
+                "camera_move":      ["dolly in","pan left","crane up","static","handheld","zoom in","orbit"][j % 7],
+            })
 
         return json.dumps({
-            "title":          f"{topic} Campaign",
-            "tagline":        f"Experience the Difference" if language != 'urdu' else "فرق محسوس کریں",
+            "title":          f"{topic} — Premium Campaign",
+            "tagline":        "فرق محسوس کریں" if is_urdu else f"Experience the {topic} Difference",
             "language":       language,
             "total_duration": duration,
-            "color_palette":  ["#1E293B", "#F59E0B", "#F8FAFC"],
+            "color_palette":  ["#0F172A", "#F59E0B", "#F8FAFC"],
             "scenes":         scenes,
             "call_to_action": {
-                "text":    "Get Started Now" if language != 'urdu' else "ابھی شروع کریں",
-                "subtext": "Limited time offer",
+                "text":    "ابھی شروع کریں" if is_urdu else "Get Started Now",
+                "subtext": "محدود وقت کی پیشکش" if is_urdu else "Limited time offer",
             },
         })
